@@ -17,10 +17,10 @@ Open Kadran and it opens in your browser (and on any phone, tablet or computer o
 - **Devices** (left): found by mDNS, or added by hand (`+ Device`, `host:port`). Unfold one to read its namespace. Filter the addresses with the search field.
 - **Plain OSC devices:** `+ Device`, choose *OSC*, give an IP address (or a host name) and the UDP port. The `_osc._udp` services of the network are offered in the dialog with their computer name; several ports of one host are several devices. A plain OSC device has no namespace to read: declare the addresses it takes with `+ Address…` (float, integer, on/off or trigger) and drag them on the page like any parameter. Rename a device with ✎, remove it with ✕ (only when no control shows it).
 - A device that is gone from the network and that no control shows any more disappears by itself; one a control shows stays (offline) until the control is deleted.
-- **Page** (right): drag an address onto it, double-click it, or right-click for the widget (fader, encoder, number, switch, buttons…). Two numbers make an XY pad, or two controls. Select several with Cmd/Ctrl-click or Shift-click.
+- **Page** (right): drag an address onto it, double-click it, or right-click for the widget (fader, encoder, number, switch, buttons, text field…). Words (`s` or `S` with no list of values) take a text field, sent on Enter. Two numbers make an XY pad, or two controls. Select several with Cmd/Ctrl-click or Shift-click.
 - A control is a view of the remote parameter: it follows the device and writes back over OSC. Its address is shown on its tile.
 - **Edit mode:** Cmd/Ctrl+E (or the Edit button): move, resize, restyle, add pages; a bin beside each page's name deletes it (undo brings it back). Cmd/Ctrl+K hides or shows the device explorer.
-- **Signals:** the streams a device emits (a controller's knob, an incoming message) can be put on the page too: they show as a meter, a readout, a graph or a lamp, marked SIGNAL, and nothing can set them.
+- **Signals:** the streams a device emits (a controller's knob, an incoming message) can be put on the page too: they show as a meter, a readout, a graph or a lamp, marked SIGNAL, and nothing can set them. A signal with no value (`N`) is a lamp that flashes each time it comes.
 - **Keeping it:** what is on the page is saved as you work and comes back at the next launch. **Save** and **Open** keep named interfaces (`.kadran` files).
 
 The page is served without a code, to the whole network: use it on a network you trust.
@@ -35,7 +35,7 @@ Kadran is an OSCQuery device itself (announced as *Kadran (computer name)*; the 
 |---|---|
 | `/kadran/page` (i) | the page shown, 1 for the first; written, it shows that page (on every screen, when the current page is shared) |
 | `/kadran/pages/next`, `/kadran/pages/prev`, `/kadran/pages/<name>` | the next page, the previous one, that page |
-| `/kadran/controls/<page>/<key>` | the value of a widget: a slider (f), a switch (T), a choice (s), an XY pad (ff), a button (an action). Written, it goes to the device the widget shows |
+| `/kadran/controls/<page>/<key>` | the value of a widget: a slider (f), a switch (T), a choice (s), a text field (s), an XY pad (ff), a button (an action). Written, it goes to the device the widget shows |
 
 The multi-sliders, the ADSRs, the colors and the balls are not exposed yet.
 

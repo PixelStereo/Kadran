@@ -138,6 +138,8 @@ public:
     bool setMulti(quint64 id, const std::vector<double> &values) override;
     bool setAdsr(quint64 id, const std::array<double, 4> &values) override;
     bool setColor(quint64 id, double r, double g, double b) override;
+    bool setText(quint64 id, const QString &text) override;
+    quint64 received(quint64 scope, const QString &path) const override;
     bool setLayouts(const QHash<quint64, std::array<int, 4>> &places) override;
     bool update(quint64 id, const pxs::controls::Control &changed) override;
     bool remove(quint64 id) override;
@@ -171,6 +173,8 @@ private:
 
     // What a device offers, whatever it is: its namespace (null: none yet), whether it can be used now, and the listening that only OSCQuery needs
     const pxs::oscquery::RemoteTree *treeOf(const Dev *d) const;
+    const pxs::oscquery::RemoteNode *nodeOf(quint64 scope, const QString &path) const; // the node of an address, or of one of its values ("/clock/sync#2")
+    bool writeArgs(Dev *d, const QString &path, const QJsonValue &v); // a message of several values: one of them ("#k"), or all of them typed as words
     bool ready(const Dev *d) const;
     void listenTo(Dev *d, const QString &path);
     bool sendOsc(Dev *d, const QString &path, const QJsonArray &values);
