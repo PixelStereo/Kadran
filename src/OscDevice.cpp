@@ -107,8 +107,9 @@ static bool exposed(const Control &c)
     case Control::Kind::Slider:
     case Control::Kind::Toggle:
     case Control::Kind::Choice:
-    case Control::Kind::Button:
+    case Control::Kind::Text:
     case Control::Kind::Pad: return true;
+    case Control::Kind::Button: return !c.readOnly; // a lamp that a signal flashes is not played
     case Control::Kind::Points: return c.points.size() == 1;
     default: return false;
     }
@@ -214,6 +215,13 @@ void OscDevice::rebuild()
                     if (i < 0 && !a[0].is<std::string>()) i = whole(a[0]);
                     return i >= 0 && i < now->choices.size() && m_ex->setValue(id, i);
                 };
+            } else if (c.kind == Control::Kind::Text) {
+                n.type = "s";
+                n.get = [this, id] {
+                    const auto now = m_ex->control(id);
+                    return ValueList{Value(u8(now ? now->text : QString()))};
+                };
+                n.set = [this, id](const ValueList &a) { return !a.empty() && m_ex->setText(id, pxs::convert::fromUtf8(a[0].text())); };
             } else if (c.kind == Control::Kind::Pad) {
                 n.type = "ff";
                 n.range = {between(c.min, c.max), between(c.min, c.max)};

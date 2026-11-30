@@ -86,7 +86,7 @@ inline constexpr char kScript[] = R"JS(
 (() => {
   const $ = s => document.querySelector(s);
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
-  const wName = { fader: 'Fader', vfader: 'Vertical fader', slim: 'Slim fader', vslim: 'Slim vertical fader', knob: 'Encoder', number: 'Number', switch: 'Switch', buttons: 'Buttons', menu: 'Menu', hold: 'Hold button', tap: 'Tap button', meter: 'Meter', hmeter: 'Horizontal meter', readout: 'Readout', graph: 'Graph', led: 'LED' };
+  const wName = { fader: 'Fader', vfader: 'Vertical fader', slim: 'Slim fader', vslim: 'Slim vertical fader', knob: 'Encoder', number: 'Number', switch: 'Switch', buttons: 'Buttons', menu: 'Menu', hold: 'Hold button', tap: 'Tap button', push: 'Button', meter: 'Meter', hmeter: 'Horizontal meter', readout: 'Readout', graph: 'Graph', led: 'LED', field: 'Text field' };
   let wantFirst = false, ws = null, devices = [], nearby = [], trees = {}, openNodes = new Set(), selected = new Map(), filter = '', lastRow = null, statusTimer = 0;
   const send = o => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); };
   const say = t => { $('#status').textContent = t || ''; clearTimeout(statusTimer); if (t) statusTimer = setTimeout(() => { $('#status').textContent = ''; }, 6000); };
@@ -159,7 +159,7 @@ inline constexpr char kScript[] = R"JS(
     if (n.t) row.appendChild(el('span', 'ty', n.t));
     if (mine && leaf && n.r) { const ed = el('span', 'act', '✎'); ed.title = 'Range of this address (the tiles keep their own)'; ed.onclick = e => { e.stopPropagation(); const v = prompt('Range of ' + n.p + ' (min max)', n.r[0] + ' ' + n.r[1]); if (!v) return; const q = v.trim().split(/[\s,;]+/).map(Number); if (q.length === 2 && q.every(isFinite)) send({ t: 'pointRange', device: dev, path: n.p, min: q[0], max: q[1] }); }; row.appendChild(ed); }
     if (mine && leaf) { const x = el('span', 'act', '✕'); x.title = 'Remove this address'; x.onclick = e => { e.stopPropagation(); send({ t: 'removePoint', device: dev, path: n.p }); }; row.appendChild(x); }
-    row.title = n.p + (n.d ? '\n' + n.d : '') + (leaf && !can ? '\n(more than one argument, or text: not a control yet)' : '');
+    row.title = n.p + (n.d ? '\n' + n.d : '') + (leaf && !can ? '\n(not a control)' : '');
     if (!leaf) { // a node: dragged, it brings all it holds, in a group of the page (Alt: in a page of its own)
       row.draggable = true;
       row.ondragstart = e => {
@@ -190,7 +190,7 @@ inline constexpr char kScript[] = R"JS(
     };
     row.oncontextmenu = e => {
       e.preventDefault();
-      if (!leaf) return menuFor(e, null, n, dev);
+      if (!leaf && !can) return menuFor(e, null, n, dev); // a node; a message of several values is one too, and a control as well
       if (can && !selected.has(k)) { selected.clear(); selected.set(k, { device: dev, path: n.p, w: n.w }); render(); }
       menuFor(e, Array.from(selected.values()), n, dev);
     };
@@ -225,6 +225,7 @@ inline constexpr char kScriptMid[] = R"JS(
       item('Add to the page', () => add(targets, '', true));
       item('Add as', null, 'head');
       list[0].w.forEach(w => item('   ' + (wName[w] || w), () => add(targets, w, false)));
+      if (n && n.c) { item('Each of its values', null, 'head'); item('   As a group of the page', () => addNode(dev, n.p, 'group')); item('   As a new page', () => addNode(dev, n.p, 'page')); }
     } else {
       const numeric = list.every(s => s.w[0] === 'vfader'), same = list.every(s => s.device === list[0].device);
       if (list.length === 2 && numeric && same) { item('Add as an XY pad', () => add(targets, '', true)); item('Add as two', null, 'head'); list[0].w.forEach(w => item('   ' + (wName[w] || w), () => add(targets, w, false))); }
@@ -325,7 +326,7 @@ inline constexpr char kScriptMid[] = R"JS(
 // The preferences: the widget a dropped address becomes, by type, and the size of a new control, by widget
 inline constexpr char kScript2[] = R"JS(
   let prefs = { widgets: {}, sizes: {} }, prefOpts = null;
-  const typeName = { float: 'Float', int: 'Integer', bool: 'Switch (on / off)', choice: 'Choice', trigger: 'Trigger' };
+  const typeName = { float: 'Float', int: 'Integer', bool: 'Switch (on / off)', choice: 'Choice', trigger: 'Trigger', text: 'Text' };
   const defSize = { vfader: [2, 5], fader: [4, 2], knob: [2, 2], number: [3, 2], slim: [2, 1], vslim: [1, 5], meter: [1, 5], hmeter: [4, 1], readout: [3, 2], graph: [4, 2], switch: [3, 2], led: [3, 2],
                     buttons: [6, 2], menu: [6, 2], hold: [3, 2], tap: [3, 2], picker: [3, 2], pad: [5, 5], adsr: [6, 3], multi: [8, 4], hmulti: [6, 5] };
   $('#prefs').onclick = () => {

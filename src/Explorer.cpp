@@ -31,6 +31,76 @@ QString makeKey(const QString &name, const QStringList &taken, int index)
     for (int n = 2; taken.contains(unique); ++n) unique = QStringLiteral("%1_%2").arg(key).arg(n);
     return unique;
 }
+
+// One value of a message of several: "/clock/sync#2" is the second of /clock/sync ("#" is never in an OSC address). 0: the whole message
+QString basePath(const QString &path)
+{
+    const int h = path.indexOf(QLatin1Char('#'));
+    return h < 0 ? path : path.left(h);
+}
+int argOf(const QString &path)
+{
+    const int h = path.indexOf(QLatin1Char('#'));
+    return h < 0 ? 0 : path.mid(h + 1).toInt();
+}
+
+// What a tile is called: the last two words of its address ("timeline/name"), and which value of several ("clock/sync #2")
+QString shortName(const QString &path)
+{
+    const QStringList w = basePath(path).split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    const QString name = w.mid(std::max<qsizetype>(0, w.size() - 2)).join(QLatin1Char('/'));
+    const int k = argOf(path);
+    return k ? name + QStringLiteral(" #") + QString::number(k) : name;
+}
+
+// A message of several values as words ("0.5 0.25 3"); a word with a space is quoted
+QString wordsOf(const QJsonArray &values)
+{
+    QStringList out;
+    for (const QJsonValue &v : values) {
+        if (v.isBool()) out << (v.toBool() ? QStringLiteral("true") : QStringLiteral("false"));
+        else if (v.isDouble()) out << QString::number(v.toDouble(), 'g', 7);
+        else if (v.isString()) out << (v.toString().contains(QLatin1Char(' ')) || v.toString().isEmpty() ? QLatin1Char('"') + v.toString() + QLatin1Char('"') : v.toString());
+    }
+    return out.join(QLatin1Char(' '));
+}
+
+// What is typed for a message of several values, one word for each of its type tags (none for N and I); false: not enough words, or not numbers
+bool valuesOf(const QString &type, const QString &text, QJsonArray *out)
+{
+    QStringList words;
+    QString word;
+    bool quoted = false, any = false;
+    for (const QChar ch : text) {
+        if (ch == QLatin1Char('"')) { quoted = !quoted; any = true; continue; }
+        if (ch.isSpace() && !quoted) {
+            if (any) words << word;
+            word.clear();
+            any = false;
+            continue;
+        }
+        word += ch;
+        any = true;
+    }
+    if (any) words << word;
+    int w = 0;
+    for (const QChar tag : type) {
+        if (tag == QLatin1Char('N') || tag == QLatin1Char('I')) { out->append(QJsonValue::Null); continue; }
+        if (w >= words.size()) return false;
+        const QString x = words[w++];
+        if (tag == QLatin1Char('s') || tag == QLatin1Char('S')) {
+            out->append(x);
+        } else if (tag == QLatin1Char('T') || tag == QLatin1Char('F')) {
+            out->append(x == QLatin1String("true") || x == QLatin1String("on") || x == QLatin1String("1"));
+        } else {
+            bool ok = false;
+            const double n = x.toDouble(&ok);
+            if (!ok) return false;
+            out->append(n);
+        }
+    }
+    return true;
+}
 } // namespace
 
 Explorer::Explorer(QObject *parent) : QObject(parent), m_discovery(this), m_oscDiscovery(this)
@@ -180,10 +250,10 @@ void Explorer::listenAll(quint64 deviceId)
     Dev *d = device(deviceId);
     if (!d || !d->client) return;
     for (const Control &c : m_controls) {
-        if (c.macro() && c.feedback >= 0 && size_t(c.feedback) < c.targets.size() && c.targets[size_t(c.feedback)].scope == deviceId) d->client->listen(c.targets[size_t(c.feedback)].path); // its feedback
+        if (c.macro() && c.feedback >= 0 && size_t(c.feedback) < c.targets.size() && c.targets[size_t(c.feedback)].scope == deviceId) d->client->listen(basePath(c.targets[size_t(c.feedback)].path)); // its feedback
         if (c.boundScope != deviceId || !c.bound()) continue;
         if (c.kind == Control::Kind::Color) continue;
-        for (const QString &p : c.boundPaths()) d->client->listen(p);
+        for (const QString &p : c.boundPaths()) d->client->listen(basePath(p));
     }
 }
 
@@ -197,13 +267,16 @@ quint64 Explorer::addControl(quint64 deviceId, const QString &path, const QStrin
     QString wanted = widget; // the one asked for, or the one the preferences give to this type of parameter
     if (wanted.isEmpty() && this->info(deviceId, path, &info) && (info.access & ParamInfo::Write)) { // what is only read stays a meter, whatever the preference for faders
         static const QHash<int, const char *> keys = {{int(ParamInfo::Type::Float), "float"}, {int(ParamInfo::Type::Int), "int"}, {int(ParamInfo::Type::Bool), "bool"},
-                                                      {int(ParamInfo::Type::Choice), "choice"}, {int(ParamInfo::Type::Trigger), "trigger"}};
+                                                      {int(ParamInfo::Type::Choice), "choice"}, {int(ParamInfo::Type::Trigger), "trigger"},
+                                                      {int(ParamInfo::Type::Text), "text"}};
         wanted = m_prefs.value("widgets").toObject().value(QLatin1String(keys.value(int(info.type), ""))).toString();
     }
+    if (wanted.isEmpty() && c->kind == Control::Kind::Button && !c->readOnly) wanted = QStringLiteral("push"); // an action: a button that sends it
     if (!wanted.isEmpty()) {
         const auto allowed = widgetsFor(deviceId, path);
         if (std::any_of(allowed.begin(), allowed.end(), [&](const auto &w) { return w.first == wanted; })) c->widget = wanted;
     }
+    c->name = shortName(path);
     c->boundLabel = d->name + QLatin1Char(':') + path;
     const quint64 id = controls::add(m_controls, m_nextControl, *c, makeKey);
     if (!id) return 0;
@@ -218,6 +291,7 @@ quint64 Explorer::addPad(quint64 deviceId, const QString &pathX, const QString &
     if (!d || !ready(d)) return 0;
     std::optional<Control> c = controls::forParameters(*this, deviceId, pathX, pathY, group);
     if (!c) return 0;
+    c->name = shortName(pathX) + QStringLiteral(" / ") + shortName(pathY);
     c->boundLabel = d->name + QLatin1Char(':') + pathX + QStringLiteral(", ") + pathY;
     const quint64 id = controls::add(m_controls, m_nextControl, *c, makeKey);
     if (!id) return 0;
@@ -230,7 +304,7 @@ quint64 Explorer::addPad(quint64 deviceId, const QString &pathX, const QString &
 QList<QPair<QString, QString>> Explorer::widgetsFor(quint64 deviceId, const QString &path) const
 {
     ParamInfo info;
-    if (!this->info(deviceId, path, &info) || info.type == ParamInfo::Type::Text) return {};
+    if (!this->info(deviceId, path, &info)) return {};
     const bool writable = info.access & ParamInfo::Write;
     // What a control only shows (a meter, a readout, a graph, a lamp) is there for what cannot be set, and for what can: it is seen as well
     const QList<QPair<QString, QString>> views = {{"meter", "Meter"}, {"hmeter", "Horizontal meter"}, {"readout", "Readout"}, {"graph", "Graph"}};
@@ -240,7 +314,8 @@ QList<QPair<QString, QString>> Explorer::widgetsFor(quint64 deviceId, const QStr
         return writable ? out + views : views + out; // the default first: a meter for what is only read
     }
     if (info.type == ParamInfo::Type::Choice) return writable ? QList<QPair<QString, QString>>{{"buttons", "Buttons"}, {"menu", "Menu"}, {"readout", "Readout"}} : QList<QPair<QString, QString>>{{"readout", "Readout"}};
-    if (info.type == ParamInfo::Type::Trigger) return writable ? QList<QPair<QString, QString>>{{"hold", "Hold button"}, {"tap", "Tap button"}} : QList<QPair<QString, QString>>{};
+    if (info.type == ParamInfo::Type::Trigger) return writable ? QList<QPair<QString, QString>>{{"push", "Button"}, {"tap", "Tap button"}, {"hold", "Hold button"}} : QList<QPair<QString, QString>>{{"led", "Lamp"}}; // a signal: it flashes as each message comes
+    if (info.type == ParamInfo::Type::Text) return writable ? QList<QPair<QString, QString>>{{"field", "Text field"}, {"readout", "Readout"}} : QList<QPair<QString, QString>>{{"readout", "Readout"}};
     if (writable) return {{"switch", "Switch"}, {"led", "LED"}};
     return {{"led", "LED"}};
 }
@@ -251,8 +326,9 @@ static const QList<QPair<const char *, QStringList>> kTypeWidgets = {{"float", {
                                                                      {"int", {"vfader", "fader", "knob", "number", "slim", "vslim", "meter", "hmeter", "readout", "graph"}},
                                                                      {"bool", {"switch", "led"}},
                                                                      {"choice", {"buttons", "menu", "readout"}},
-                                                                     {"trigger", {"hold", "tap"}}};
-static const QStringList kSizeWidgets = {"vfader", "fader", "knob", "number", "slim", "vslim", "meter", "hmeter", "readout", "graph", "switch", "led", "buttons", "menu", "hold", "tap",
+                                                                     {"trigger", {"push", "hold", "tap"}},
+                                                                     {"text", {"field", "readout"}}};
+static const QStringList kSizeWidgets = {"vfader", "fader", "knob", "number", "slim", "vslim", "meter", "hmeter", "readout", "graph", "switch", "led", "buttons", "menu", "hold", "tap", "push", "field",
                                          "picker", "pad", "adsr", "multi", "hmulti"};
 
 QJsonObject Explorer::prefsOptions()
@@ -268,6 +344,7 @@ static QJsonArray smallest(const QString &widget)
 {
     if (widget == QLatin1String("vfader") || widget == QLatin1String("vslim")) return {1, 3};
     if (widget == QLatin1String("knob")) return {2, 2};
+    if (widget == QLatin1String("field")) return {3, 1}; // words: wider than a button
     // A little bigger than their minimum: these are played with several fingers, or read at a glance
     if (widget == QLatin1String("pad")) return {3, 3};   // the XY pad and the multiball pad
     if (widget == QLatin1String("adsr")) return {4, 2};
@@ -651,6 +728,16 @@ bool Explorer::setPoints(quint64 id, const std::vector<double> &xy)
 bool Explorer::setMulti(quint64 id, const std::vector<double> &v) { return controls::setMulti(m_controls, id, v, {}); }
 bool Explorer::setAdsr(quint64 id, const std::array<double, 4> &v) { return controls::setAdsr(m_controls, id, v, {}); }
 
+bool Explorer::setText(quint64 id, const QString &text)
+{
+    Control *c = controls::find(m_controls, id);
+    if (!c || c->kind != Control::Kind::Text) return false;
+    if (!c->boundParam.isEmpty()) return controls::setBoundText(*c, *this, text);
+    if (c->text == text.left(Control::kTextMax)) return false;
+    c->text = text.left(Control::kTextMax);
+    return true;
+}
+
 bool Explorer::setColor(quint64 id, double r, double g, double b)
 {
     Control *c = controls::find(m_controls, id);
@@ -676,11 +763,15 @@ bool Explorer::update(quint64 id, const Control &change)
     if (now && scope) { // the addresses of a ball can be changed: the new ones are listened to, the ones nothing shows any more are not
         const QStringList after = now->boundPaths();
         if (Dev *d = device(scope); d && d->client) {
-            for (const QString &p : after) d->client->listen(p);
+            for (const QString &p : after) d->client->listen(basePath(p));
             for (const QString &p : before) {
                 if (after.contains(p)) continue;
-                const bool used = std::any_of(m_controls.begin(), m_controls.end(), [&](const Control &o) { return o.boundScope == scope && o.boundPaths().contains(p); });
-                if (!used) d->client->ignore(p);
+                const bool used = std::any_of(m_controls.begin(), m_controls.end(), [&](const Control &o) {
+                    if (o.boundScope != scope) return false;
+                    const QStringList ps = o.boundPaths();
+                    return std::any_of(ps.begin(), ps.end(), [&](const QString &q) { return basePath(q) == basePath(p); });
+                });
+                if (!used) d->client->ignore(basePath(p));
             }
         }
     }
@@ -729,26 +820,89 @@ bool Explorer::remove(quint64 id)
 
 // ParameterSource
 
+const oscquery::RemoteNode *Explorer::nodeOf(quint64 scope, const QString &path) const
+{
+    const oscquery::RemoteTree *t = treeOf(device(scope));
+    return t ? t->find(basePath(path)) : nullptr;
+}
+
 bool Explorer::info(quint64 scope, const QString &path, ParamInfo *out) const
 {
-    const Dev *d = device(scope);
-    const oscquery::RemoteTree *t = treeOf(d);
-    const oscquery::RemoteNode *n = t ? t->find(path) : nullptr;
-    return n && n->toParamInfo(out);
+    const oscquery::RemoteNode *n = nodeOf(scope, path);
+    if (!n) return false;
+    const int k = argOf(path);
+    if (k) { // one value of a message of several: a parameter of its own (not an N or an I, which have none)
+        if (n->type.size() < 2 || k > n->type.size()) return false;
+        const QChar tag = n->type[k - 1];
+        if (tag == QLatin1Char('N') || tag == QLatin1Char('I')) return false;
+        oscquery::RemoteNode one;
+        one.name = n->name + QStringLiteral(" #") + QString::number(k);
+        one.path = path;
+        one.type = tag;
+        one.kind = n->kind;
+        one.access = n->access;
+        const auto at = [k](const QJsonArray &a) { return k - 1 < a.size() ? QJsonArray{a[k - 1]} : QJsonArray(); };
+        one.range = at(n->range);
+        one.value = at(n->value);
+        one.defaultValue = at(n->defaultValue);
+        if (k - 1 < n->unit.size()) one.unit = QStringList{n->unit[k - 1]};
+        if (k - 1 < n->extendedType.size()) one.extendedType = QStringList{n->extendedType[k - 1]};
+        return one.toParamInfo(out);
+    }
+    if (n->type.size() > 1) { // the whole message: its values as words
+        ParamInfo info;
+        info.signal = n->kind == QLatin1String("signal");
+        info.path = path.toStdString();
+        info.label = n->name.toStdString();
+        info.access = info.signal ? int(ParamInfo::Read) : n->access ? n->access : int(ParamInfo::ReadWrite);
+        info.type = ParamInfo::Type::Text;
+        *out = info;
+        return true;
+    }
+    return n->toParamInfo(out);
+}
+
+bool Explorer::writeArgs(Dev *d, const QString &path, const QJsonValue &v)
+{
+    const oscquery::RemoteNode *n = d && d->client ? d->client->tree().find(basePath(path)) : nullptr;
+    if (!n || n->type.size() < 2) return false;
+    QJsonArray values;
+    const int k = argOf(path);
+    if (k) { // that value, the others as they are (or their defaults, or nothing: 0, "", false)
+        if (k > n->type.size()) return false;
+        for (int i = 0; i < n->type.size(); ++i) {
+            const QChar tag = n->type[i];
+            QJsonValue x = i < n->value.size() ? n->value[i] : i < n->defaultValue.size() ? n->defaultValue[i] : QJsonValue();
+            if (x.isNull() || x.isUndefined())
+                x = tag == QLatin1Char('s') || tag == QLatin1Char('S') ? QJsonValue(QString()) : tag == QLatin1Char('T') || tag == QLatin1Char('F') ? QJsonValue(false) : tag == QLatin1Char('N') || tag == QLatin1Char('I') ? QJsonValue() : QJsonValue(0);
+            values.append(i == k - 1 ? v : x);
+        }
+    } else if (!v.isString() || !valuesOf(n->type, v.toString(), &values)) { // the whole message, typed as words
+        return false;
+    }
+    return d->client->write(n->path, values);
+}
+
+quint64 Explorer::received(quint64 scope, const QString &path) const
+{
+    const oscquery::RemoteNode *n = nodeOf(scope, path);
+    return n ? n->hits : 0;
 }
 
 QJsonValue Explorer::value(quint64 scope, const QString &path) const
 {
-    const Dev *d = device(scope);
-    const oscquery::RemoteTree *t = treeOf(d);
-    const oscquery::RemoteNode *n = t ? t->find(path) : nullptr;
-    return n && !n->value.isEmpty() ? n->value[0] : QJsonValue(QJsonValue::Undefined);
+    const oscquery::RemoteNode *n = nodeOf(scope, path);
+    if (!n || n->value.isEmpty()) return QJsonValue(QJsonValue::Undefined);
+    if (const int k = argOf(path)) return k - 1 < n->value.size() ? n->value[k - 1] : QJsonValue(QJsonValue::Undefined);
+    if (n->type.size() > 1) return wordsOf(n->value);
+    return n->value[0];
 }
 
 bool Explorer::setNumber(quint64 scope, const QString &path, double v)
 {
     Dev *d = device(scope);
     if (d && d->kind == Dev::Kind::Osc) return sendOsc(d, path, QJsonArray{v});
+    if (basePath(path) != path) return writeArgs(d, path, v);
     return d && d->client && d->client->write(path, QJsonArray{v});
 }
 
@@ -757,7 +911,8 @@ bool Explorer::setJson(quint64 scope, const QString &path, const QJsonValue &v)
     Dev *d = device(scope);
     if (d && d->kind == Dev::Kind::Osc) return sendOsc(d, path, QJsonArray{v});
     if (!d || !d->client) return false;
-    const oscquery::RemoteNode *n = d->client->tree().find(path);
+    const oscquery::RemoteNode *n = d->client->tree().find(basePath(path));
+    if (n && (argOf(path) || n->type.size() > 1)) return writeArgs(d, path, v);
     if (n && n->isMomentaryAction()) return d->client->write(path, {});
     return d->client->write(path, QJsonArray{v});
 }
@@ -853,6 +1008,11 @@ QString Explorer::addTargets(const QList<Target> &targets, const QString &widget
 // The parameters under a node that a control can show, in the order of the namespace
 static void collect(const Explorer &ex, quint64 device, const pxs::oscquery::RemoteNode &n, QStringList &out, int depth)
 {
+    if (depth == 0 && n.isLeaf() && n.type.size() > 1) { // a message of several values, asked for itself: each of its values
+        for (int k = 1; k <= n.type.size() && k <= 32; ++k)
+            if (const QString p = n.path + QLatin1Char('#') + QString::number(k); !ex.widgetsFor(device, p).isEmpty()) out << p;
+        return;
+    }
     if (n.isLeaf() && n.children.empty()) {
         if (!ex.widgetsFor(device, n.path).isEmpty()) out << n.path;
         return;
@@ -950,6 +1110,14 @@ static QJsonObject nodeJson(const Explorer &ex, quint64 device, const pxs::oscqu
     }
     // A parameter's reset is not shown: the controls have a button for it
     QJsonArray children;
+    if (n.isLeaf() && n.type.size() > 1) // a message of several values: each of them, under it, to be put on the page on its own
+        for (int k = 1; k <= n.type.size() && k <= 32; ++k) {
+            const QString p = n.path + QLatin1Char('#') + QString::number(k);
+            QJsonArray widgets;
+            for (const auto &w : ex.widgetsFor(device, p)) widgets.append(w.first);
+            if (widgets.isEmpty()) continue;
+            children.append(QJsonObject{{"n", QStringLiteral("#%1").arg(k)}, {"p", p}, {"t", QString(n.type[k - 1])}, {"w", widgets}});
+        }
     for (const auto &c : n.children)
         if (depth < 64) children.append(nodeJson(ex, device, c.second, depth + 1));
     if (!children.isEmpty()) o["c"] = children;
@@ -981,7 +1149,7 @@ bool Explorer::ready(const Dev *d) const
 
 void Explorer::listenTo(Dev *d, const QString &path)
 {
-    if (d && d->client) d->client->listen(path);
+    if (d && d->client) d->client->listen(basePath(path));
 }
 
 quint64 Explorer::addOscDevice(const QString &name, const QString &host, quint16 port)
@@ -1206,9 +1374,13 @@ QString Explorer::retarget(quint64 id, const Target &t)
     if (std::any_of(allowed.begin(), allowed.end(), [&](const auto &w) { return w.first == old->widget; })) change.widget = old->widget;
     if (!controls::update(m_controls, id, change, makeKey).found) return QStringLiteral("This tile cannot change its address");
     for (const QString &p : oldPaths) { // what nothing shows any more is not listened to
-        const bool used = std::any_of(m_controls.begin(), m_controls.end(), [&](const Control &o) { return o.boundScope == oldScope && o.boundPaths().contains(p); });
+        const bool used = std::any_of(m_controls.begin(), m_controls.end(), [&](const Control &o) {
+            if (o.boundScope != oldScope) return false;
+            const QStringList ps = o.boundPaths();
+            return std::any_of(ps.begin(), ps.end(), [&](const QString &q) { return basePath(q) == basePath(p); });
+        });
         if (!used)
-            if (Dev *od = device(oldScope); od && od->client) od->client->ignore(p);
+            if (Dev *od = device(oldScope); od && od->client) od->client->ignore(basePath(p));
     }
     listenTo(d, t.path);
     m_filters.forget(id);

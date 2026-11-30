@@ -14,6 +14,7 @@ int main(int argc, char **argv)
     int steps = 4;
     bool on = true;
     QString mode = "sine";
+    QString name = "Intro";
     auto add = [&](const char *path, const char *label, pxs::core::tree::Parameter::Type type, auto setup) {
         auto p = std::make_unique<pxs::core::tree::Parameter>(QString(path).section('/', -1).toStdString(), label, type);
         setup(*p);
@@ -34,6 +35,10 @@ int main(int argc, char **argv)
     add("/osc/mode", "Mode", pxs::core::tree::Parameter::Type::Choice, [&](pxs::core::tree::Parameter &p) {
         p.choices({"sine", "saw", "square"}).bind([&] { return pxs::core::Value(mode.toStdString()); }, [&](const pxs::core::Value &v) { mode = QString::fromStdString(v.text()); });
     });
+    add("/osc/name", "Name", pxs::core::tree::Parameter::Type::Text, [&](pxs::core::tree::Parameter &p) {
+        p.bind([&] { return pxs::core::Value(name.toStdString()); }, [&](const pxs::core::Value &v) { name = QString::fromStdString(v.text()); std::printf("name %s\n", v.text().c_str()); });
+    });
+    tree.addSignal("/osc/beat", "N", "A beat, every second");
     tree.addAction("/osc/reset", "N", [&](const pxs::core::ValueList &) { level = 0.5; std::printf("reset\n"); return true; }, "Back to 0.5");
 
     pxs::OscService service(&tree, QStringLiteral("Demo device"));
@@ -48,5 +53,8 @@ int main(int argc, char **argv)
         if (on) level = 0.5 + 0.4 * std::sin(t * rate);
     });
     drift.start(50);
+    QTimer beat; // a signal with no value: a lamp flashes on each
+    QObject::connect(&beat, &QTimer::timeout, [&] { tree.fire("/osc/beat"); });
+    beat.start(1000);
     return app.exec();
 }

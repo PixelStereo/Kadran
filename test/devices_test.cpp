@@ -86,7 +86,7 @@ int main(int argc, char **argv)
     const QJsonObject root = ex.treeJson(beamer);
     CHECK(!root.isEmpty() && root.value("c").toArray().size() == 3); // layer, on, go
     CHECK(!ex.widgetsFor(beamer, "/layer/1/opacity").isEmpty());
-    CHECK(ex.widgetsFor(beamer, "/go").first().first == "hold" || ex.widgetsFor(beamer, "/go").first().first == "tap");
+    CHECK(ex.widgetsFor(beamer, "/go").first().first == "push"); // an action with no value: a button
     CHECK(ex.devicesJson()[0].toObject().value("kind").toString() == "osc");
 
     const quint64 fader = ex.addControl(beamer, "/layer/1/opacity");

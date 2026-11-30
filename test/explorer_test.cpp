@@ -6,6 +6,7 @@
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -38,6 +39,14 @@ int main(int argc, char **argv)
     tree.add("/mix/vu", std::move(vuParam));
     tree.addSignal("/in/knob", "f", "A knob of a controller");
     tree.addSignal("/in/hit", "N");
+    QString title = "Intro";
+    auto titleParam = std::make_unique<pxs::core::tree::Parameter>("title", "Title", pxs::core::tree::Parameter::Type::Text);
+    titleParam->bind([&] { return pxs::core::Value(title.toStdString()); }, [&](const pxs::core::Value &v) { title = QString::fromStdString(v.text()); });
+    tree.add("/mix/title", std::move(titleParam));
+    std::vector<double> synced; // a message of several values (f, f, i): what came last
+    tree.addAction("/clock/sync", "ffi", [&](const pxs::core::ValueList &v) { synced.clear(); for (const auto &x : v) synced.push_back(x.number().value_or(-1)); return true; });
+    int gone = 0;
+    tree.addAction("/clock/go", "N", [&](const pxs::core::ValueList &) { ++gone; return true; });
     pxs::OscService service(&tree, "Device");
     CHECK(service.start(0, 0, false));
 
@@ -59,7 +68,7 @@ int main(int argc, char **argv)
     CHECK(toggle != 0);
     CHECK(ex.controls().size() == 2);
     auto c = ex.control(id);
-    CHECK(c && c->name == "Level" && c->key == "level" && c->value == 0.25 && c->max == 1);
+    CHECK(c && c->name == "mix/level" && c->key == "mix_level" && c->value == 0.25 && c->max == 1);
 
     level = 0.9; // the device moves: the control follows
     pump([&] { return ex.control(id)->value == 0.9; });
@@ -148,14 +157,14 @@ int main(int argc, char **argv)
     // A node: all it holds, in a group of the page or in a page of its own; and the list goes back as it was
     {
         const std::vector<Control> before = ex.controls();
-        CHECK(ex.countNode(dev, "/mix") == 4); // level, rate, on, vu (a view)
+        CHECK(ex.countNode(dev, "/mix") == 5); // level, on, vu (a view), title (words)
         CHECK(ex.countNode(dev, "/nowhere") == 0);
         CHECK(ex.addNode(dev, "/mix", false, 0).startsWith("Added a group"));
         size_t groups = 0, held = 0;
         quint64 groupId = 0;
         for (const Control &c : ex.controls()) if (c.kind == Control::Kind::Group) { ++groups; groupId = c.id; }
         for (const Control &c : ex.controls()) if (c.group == groupId && groupId) ++held;
-        CHECK(groups == 1 && held == 4);
+        CHECK(groups == 1 && held == 5);
         CHECK(ex.addNode(dev, "/mix", true, 0).startsWith("Added a page"));
         quint64 pageId = 0;
         for (const Control &c : ex.controls()) if (c.kind == Control::Kind::Group && c.name.toLower() == "mix" && c.id != groupId) pageId = c.id;
@@ -166,10 +175,26 @@ int main(int argc, char **argv)
     // What cannot be set is shown: a meter; a number that can be set can be shown too
     {
         // A signal (a stream with no value of its own) is shown, marked, and nothing sets it
-        CHECK(ex.widgetsFor(dev, "/in/knob").first().first == "meter" && ex.widgetsFor(dev, "/in/hit").isEmpty());
+        CHECK(ex.widgetsFor(dev, "/in/knob").first().first == "meter");
         const quint64 sig = ex.addControl(dev, "/in/knob");
         CHECK(sig && ex.control(sig)->signal && ex.control(sig)->widget == "meter" && !ex.control(sig)->toJson().value("signal").isUndefined());
-        CHECK(!ex.addControl(dev, "/in/hit"));
+        // A signal with no value ("N") is a lamp: what it shows is how many came, and it changes with each one
+        const auto hitWidgets = ex.widgetsFor(dev, "/in/hit");
+        CHECK(hitWidgets.size() == 1 && hitWidgets.first().first == "led");
+        const quint64 hit = ex.addControl(dev, "/in/hit");
+        CHECK(hit && ex.control(hit)->kind == Control::Kind::Button && ex.control(hit)->widget == "led" && ex.control(hit)->readOnly && ex.control(hit)->signal);
+        pump([] { return false; }, 300); // the device is asked to tell it (LISTEN): what is fired before that is not heard
+        const double hitsBefore = ex.control(hit)->value;
+        tree.fire("/in/hit", {});
+        pump([&] { return ex.control(hit)->value != hitsBefore; });
+        CHECK(ex.control(hit)->value != hitsBefore);
+        for (int i = 0; i < 2; ++i) { // each one, not only the first: the same message again changes the count again
+            const double was = ex.control(hit)->value;
+            tree.fire("/in/hit", {});
+            pump([&] { return ex.control(hit)->value > was; });
+            CHECK(ex.control(hit)->value > was);
+        }
+        CHECK(!ex.setValue(hit, 1)); // nothing sets it
         CHECK(!ex.control(ex.addControl(dev, "/mix/level"))->signal);
         CHECK(ex.widgetsFor(dev, "/mix/vu").first().first == "meter");
         const auto vuWidgets = ex.widgetsFor(dev, "/mix/vu");
@@ -179,6 +204,61 @@ int main(int argc, char **argv)
         CHECK(!ex.setValue(view, 0.9) || std::abs(vu - 0.4) < 1e-9); // nothing sets it
         const quint64 graph = ex.addControl(dev, "/mix/level", "graph");
         CHECK(graph && ex.control(graph)->widget == "graph");
+    }
+
+    // Words ("s" with no values to choose from): a text field that follows the device and sets it
+    {
+        const auto w = ex.widgetsFor(dev, "/mix/title");
+        CHECK(w.size() == 2 && w.first().first == "field" && w.last().first == "readout");
+        const quint64 text = ex.addControl(dev, "/mix/title");
+        CHECK(text && ex.control(text)->kind == Control::Kind::Text && ex.control(text)->text == "Intro");
+        CHECK(ex.control(text)->wireJson().value("value").toString() == "Intro" && ex.control(text)->wireJson().value("kind").toString() == "text");
+        CHECK(ex.setText(text, "Act 2"));
+        pump([&] { return title == "Act 2"; });
+        CHECK(title == "Act 2");
+        title = "Finale"; // the device changes it: the field follows
+        pump([&] { return ex.control(text)->text == "Finale"; });
+        CHECK(ex.control(text)->text == "Finale");
+        const Control back = Control::fromJson(ex.control(text)->toJson());
+        CHECK(back.kind == Control::Kind::Text && back.text == "Finale");
+        CHECK(ex.addControl(dev, "/mix/title", "readout") && !ex.setText(id, "no")); // a slider takes no words
+    }
+
+    // A tile is named by the last two words of its address
+    CHECK(ex.control(ex.addControl(dev, "/mix/title"))->name == "mix/title");
+
+    // An action with no value: a button that sends it, with nothing
+    {
+        const quint64 go = ex.addControl(dev, "/clock/go");
+        CHECK(go && ex.control(go)->kind == Control::Kind::Button && ex.control(go)->widget == "push" && ex.control(go)->name == "clock/go");
+        CHECK(ex.setValue(go, 1));
+        ex.setValue(go, 0);
+        pump([&] { return gone == 1; });
+        CHECK(gone == 1);
+    }
+
+    // A message of several values: all of them as words, or each one on its own ("#2")
+    {
+        const auto whole = ex.widgetsFor(dev, "/clock/sync");
+        CHECK(!whole.isEmpty() && whole.first().first == "field");
+        const QJsonObject tree = ex.treeJson(dev);
+        CHECK(QJsonDocument(tree).toJson().contains("/clock/sync#3"));
+        CHECK(ex.widgetsFor(dev, "/clock/sync#4").isEmpty());
+        const quint64 all = ex.addControl(dev, "/clock/sync");
+        CHECK(all && ex.control(all)->kind == Control::Kind::Text && ex.control(all)->name == "clock/sync");
+        CHECK(ex.setText(all, "0.5 0.25 3"));
+        pump([&] { return synced.size() == 3; });
+        CHECK(synced == std::vector<double>({0.5, 0.25, 3}));
+        CHECK(!ex.setText(all, "0.5")); // not enough words
+        const quint64 second = ex.addControl(dev, "/clock/sync#2");
+        CHECK(second && ex.control(second)->kind == Control::Kind::Slider && ex.control(second)->name == "clock/sync #2");
+        synced.clear();
+        CHECK(ex.setValue(second, 0.75));
+        pump([&] { return synced.size() == 3; });
+        CHECK(synced.size() == 3 && std::abs(synced[1] - 0.75) < 1e-6);
+        const quint64 third = ex.addControl(dev, "/clock/sync#3");
+        CHECK(third && ex.control(third)->kind == Control::Kind::Slider);
+        CHECK(ex.countNode(dev, "/clock/sync") == 3); // each of its values, as a group
     }
 
     // Pages: one added, emptied, removed; all cleared
