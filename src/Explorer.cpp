@@ -619,12 +619,21 @@ void Explorer::fillResets(Control &c) const
     }
 }
 
+// A bound number with a physics shows where the physics has put it. The device says where it is when it can be read; when it says nothing
+// (a parameter that is only written), the value the physics last sent is what the control keeps
+void Explorer::fillBoundKeeping(Control &c) const
+{
+    const double own = c.value;
+    controls::fillBound(c, *this);
+    if (c.kind == Control::Kind::Slider && c.moving() && !value(c.boundScope, c.boundParam).isDouble()) c.value = own;
+}
+
 std::vector<Control> Explorer::controls() const
 {
     std::vector<Control> list = m_controls;
     for (Control &c : list) {
         if (c.bound()) {
-            controls::fillBound(c, *this);
+            fillBoundKeeping(c);
             fillResets(c);
         }
         for (controls::Target &t : c.targets)
@@ -641,7 +650,7 @@ std::optional<Control> Explorer::control(quint64 id) const
     if (!c) return std::nullopt;
     Control out = *c;
     if (out.bound()) {
-        controls::fillBound(out, *this);
+        fillBoundKeeping(out);
         fillResets(out);
     }
     if (out.macro()) controls::fillFeedback(out, *this);
@@ -698,7 +707,11 @@ bool Explorer::deliverValue(quint64 id, double value)
         if (ok) emit controlsChanged(); // kept, with no new list for the pages
         return ok;
     }
-    if (!c->boundParam.isEmpty()) return controls::setBound(*c, *this, value);
+    if (!c->boundParam.isEmpty()) {
+        const bool ok = controls::setBound(*c, *this, value);
+        if (ok && c->kind == Control::Kind::Slider && c->moving()) controls::setValue(m_controls, id, value, {}); // what the physics has put it at, for a device that does not say
+        return ok;
+    }
     const bool kept = controls::setValue(m_controls, id, value, {});
     if (const Control *m = controls::find(m_controls, id); m && m->macro()) // a macro: its value goes to what it sends to
         return controls::setTargets(*m, *this, value, 0, m->widget != QLatin1String("tap")) || kept;

@@ -164,6 +164,7 @@ signals:
 
 private:
     void fillResets(pxs::controls::Control &c) const;
+    void fillBoundKeeping(pxs::controls::Control &c) const; // fillBound, but a number with a physics that the device never reports keeps the value the physics sent
     bool makeTarget(const Target &t, pxs::controls::Target *out) const;
     void retry();
     QTimer m_retry;
