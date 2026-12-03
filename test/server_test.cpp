@@ -157,6 +157,10 @@ int main(int argc, char **argv)
         auto b = std::make_unique<pxs::core::tree::Parameter>("rate", "Rate", pxs::core::tree::Parameter::Type::Float);
         b->range(0, 10).bind([&] { return pxs::core::Value(rate); }, [&](const pxs::core::Value &v) { rate = v.number().value_or(0.0); });
         tree.add("/mix/rate", std::move(b));
+        double gain = 0;
+        auto g = std::make_unique<pxs::core::tree::Parameter>("gain", "Gain", pxs::core::tree::Parameter::Type::Float);
+        g->range(0, 1).writeOnly().bind([&] { return pxs::core::Value(gain); }, [&](const pxs::core::Value &v) { gain = v.number().value_or(0.0); }); // a device that is only written, never says where it is
+        tree.add("/mix/volume", std::move(g));
         std::vector<double> many(1500, 0.5); // a namespace of a size a real device has: the message is far over 64 KB
         for (size_t i = 0; i < many.size(); ++i) {
             auto p = std::make_unique<pxs::core::tree::Parameter>("p" + std::to_string(i), "P" + std::to_string(i), pxs::core::tree::Parameter::Type::Float);
@@ -237,6 +241,29 @@ int main(int argc, char **argv)
             frame.sendText("{\"t\":\"rel\",\"id\":\"" + QByteArray::number(padId) + "\"}");
             frame.pump(1500);
             require(level > 0.8 && level <= 1.0 && rate > 7, "let go, the ball goes on with its push and stops, the device follows");
+        }
+        { // A fader (or an encoder) on one address with a physics: it shows where the physics has put the number, as the pad does
+            const quint64 faderId = explorer.controls()[0].id;
+            frame.sendText("{\"t\":\"edit\",\"id\":\"" + QByteArray::number(faderId) + "\",\"props\":{\"physics\":{\"mode\":1,\"rate\":20}}}");
+            frame.pumpUntil([&] { return explorer.controls()[0].physics.mode == 1; });
+            level = 0.1;
+            frame.sendText("{\"t\":\"set\",\"id\":\"" + QByteArray::number(faderId) + "\",\"v\":0.9}");
+            frame.pumpUntil([&] { return level > 0.5; });
+            require(level > 0.5 && explorer.controls()[0].value > 0.5, "a fader with a physics shows where the physics has put it");
+            // the same on a parameter that is only written: nothing comes back, the fader keeps what the physics sent
+            const QByteArray w = "[{\"device\":" + QByteArray::number(double(id)) + ",\"path\":\"/mix/volume\"}]";
+            const size_t before = explorer.controls().size();
+            page.sendText("{\"t\":\"add\",\"targets\":" + w + ",\"widget\":\"vfader\",\"pad\":false,\"page\":\"0\"}");
+            page.pumpUntil([&] { return explorer.controls().size() == before + 1; });
+            const quint64 wid = explorer.controls().back().id;
+            frame.sendText("{\"t\":\"edit\",\"id\":\"" + QByteArray::number(wid) + "\",\"props\":{\"physics\":{\"mode\":1,\"rate\":20}}}");
+            frame.pumpUntil([&] { return explorer.control(wid)->physics.mode == 1; });
+            frame.sendText("{\"t\":\"set\",\"id\":\"" + QByteArray::number(wid) + "\",\"v\":0.9}");
+            frame.pumpUntil([&] { return gain > 0.5; });
+            frame.pump(300);
+            require(gain > 0.5 && explorer.control(wid)->value > 0.5, "a fader on a parameter that is only written still shows where the physics has put it");
+            frame.sendText("{\"t\":\"remove\",\"id\":\"" + QByteArray::number(wid) + "\"}");
+            frame.pumpUntil([&] { return explorer.controls().size() == before; });
         }
         { // A slider on a physics setting of the ball: made from the page, it sets that setting
             const quint64 padId = explorer.controls()[1].id;
