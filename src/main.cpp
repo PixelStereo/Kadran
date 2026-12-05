@@ -162,7 +162,7 @@ int main(int argc, char **argv)
     layout->setContentsMargins(24, 20, 24, 20);
     layout->setSpacing(10);
     auto *title = new QLabel(QStringLiteral("Kadran"));
-    title->setStyleSheet(QStringLiteral("font-size:26px; font-weight:600;"));
+    title->setProperty("role", "pageTitle");
     layout->addWidget(title);
     layout->addWidget(new QLabel(QStringLiteral("The OSCQuery devices of the network, on a page of controls.\nIt opens in your browser, here and on any device of the network:")));
     auto *network = new QComboBox;
@@ -185,7 +185,7 @@ int main(int argc, char **argv)
     };
     auto *address = new QLabel(addresses());
     address->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    address->setStyleSheet(QStringLiteral("font-family:Menlo,Consolas,monospace; padding:8px 0;"));
+    address->setProperty("role", "address");
     layout->addWidget(address);
     auto *oscLine = new QLabel(QStringLiteral("OSC in: udp %1 · OSCQuery: http %2").arg(osc.oscPort()).arg(osc.httpPort()));
     oscLine->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -203,7 +203,7 @@ int main(int argc, char **argv)
     autoOpen->setChecked(settings.value("openBrowser", true).toBool());
     layout->addWidget(autoOpen);
     auto *state = new QLabel;
-    state->setStyleSheet(QStringLiteral("color:#8a8a94;"));
+    state->setProperty("role", "secondary");
     layout->addWidget(state);
     QObject::connect(network, qOverload<int>(&QComboBox::currentIndexChanged), [&](int) { // the page is served on another interface: same port, same page
         const QString chosen = network->currentData().toString();

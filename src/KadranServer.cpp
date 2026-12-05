@@ -13,7 +13,7 @@ KadranServer::KadranServer(Explorer *explorer, QObject *parent) : pxs::controls:
     setName(QStringLiteral("Kadran"));
     setPageTitle(QStringLiteral("Kadran"));
     setFrameable(true); // the front page frames the controls page
-    m_csp = policy(shell_page::script(), shell_page::kStyle, "frame-src 'self'; img-src data:");
+    m_csp = policy(shell_page::script(), pxs::control_shell::style(), "frame-src 'self'; img-src data:");
     // What changes in the devices is told at the next tick
     connect(explorer, &Explorer::devicesChanged, this, [this] { m_dirty = true; });
     connect(explorer, &Explorer::deviceReady, this, [this] { m_dirty = true; });
